@@ -19,6 +19,7 @@
   if (window.uakino_plugin_loaded) return;
   window.uakino_plugin_loaded = true;
 
+  var VERSION = '1.1';
   var DEFAULT_BASE = 'https://uakino.best';
   var UA = 'Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
   var net = new Lampa.Reguest();
@@ -49,9 +50,13 @@
     net.native(url, function (res) {
       ok(typeof res === 'string' ? res : (res && typeof res === 'object' ? JSON.stringify(res) : String(res)));
     }, function (a, c) {
-      var body = a && a.responseText;
-      if (body && isChallenge(body)) return fail('cloudflare');
-      fail(net.errorDecode ? net.errorDecode(a, c) : 'network');
+      var body = (a && a.responseText) || '';
+      var status = a && a.status;
+      if (isChallenge(body) || ((status === 403 || status === 503) && /cloudflare/i.test(body))) return fail('cloudflare');
+      var msg = 'HTTP ' + (status === undefined ? '?' : status);
+      if (c) msg += ' ' + c;
+      if (body) msg += ' «' + body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) + '»';
+      fail(msg + ' — ' + url.replace(/^https?:\/\//, '').slice(0, 40));
     }, opts.post || false, { dataType: 'text', headers: headers });
   }
 
@@ -86,6 +91,8 @@
 
   /* ---------------- uakino: search ---------------- */
 
+  var lastDiag = '';
+
   function parseSearch(html) {
     var doc = parse(html);
     var res = [];
@@ -114,7 +121,13 @@
     var post = 'do=search&subaction=search&from_page=' + page + '&story=' + encodeURIComponent(query);
     get(base() + '/index.php?do=search', function (html) {
       if (isChallenge(html)) return fail('cloudflare');
-      ok(parseSearch(html));
+      var list = parseSearch(html);
+      if (!list.length && page === 1) {
+        var t = (html.match(/<title>([^<]*)<\/title>/i) || [])[1] || '';
+        var hasForm = /name="story"/.test(html);
+        lastDiag = 'відповідь ' + html.length + ' байт, title «' + t.trim().slice(0, 50) + '»' + (hasForm ? '' : ', без форми пошуку');
+      }
+      ok(list);
     }, fail, { post: post });
   }
 
@@ -269,7 +282,7 @@
 
   function errorText(e) {
     if (e === 'cloudflare') return 'UAKino: сайт вимагає перевірку Cloudflare, запит заблоковано';
-    return 'UAKino: ' + (e || 'помилка мережі');
+    return 'UAKino ' + VERSION + ': ' + (e || 'помилка мережі');
   }
 
   function loading(on) {
@@ -374,19 +387,24 @@
     var original = movie.original_title || movie.original_name || '';
     var queries = [original, title].filter(function (q, i, a) { return q && a.indexOf(q) === i; });
     var all = [];
+    var error = '';
+    lastDiag = '';
 
     loading(true);
     queue(queries.map(function (q) {
       return function (done) {
         search(q, function (list) { all = all.concat(list); done(); }, function (e) {
-          if (e === 'cloudflare') all.cloudflare = true;
+          if (!error || e === 'cloudflare') error = e;
           done();
         });
       };
     }), 1, function () {
       loading(false);
       all = dedupe(all);
-      if (!all.length) return noty(all.cloudflare ? errorText('cloudflare') : 'UAKino: нічого не знайдено');
+      if (!all.length) {
+        if (error) return noty(errorText(error));
+        return noty('UAKino ' + VERSION + ': нічого не знайдено' + (lastDiag ? ' (' + lastDiag + ')' : ''));
+      }
 
       var found = match(all, movie);
       if (found.length) {
